@@ -135,7 +135,7 @@ key-003
 
 Self-hosted deployments use `static` mode. SaaS deployments use
 `task-token` mode and configure a `SEPIIDA_TASK_TOKEN_SECRET` of at least
-32 characters. Squid uses that secret to issue a write token for each task.
+32 characters. Squid uses that secret to issue a write token for each task. Revocation records persist in Sepiida PostgreSQL. Query access uses a separate query key, which can be restricted to specific workflows.
 
 | Option | Description | Default |
 | --- | --- | --- |

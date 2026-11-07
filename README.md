@@ -29,6 +29,8 @@ MiniWDL使用 `-d uuid` 模式执行时，目录结构如下：
 
 ## 功能
 
+Agent 上报工作流进度并归档输出，Server 保存状态并提供查询接口。写入认证与查询 Key 分开配置，查询 Key 可限制到指定工作流。
+
 ### Server端
 - 接收Agent推送的MiniWDL分析进度
 - 使用PostgreSQL数据库
