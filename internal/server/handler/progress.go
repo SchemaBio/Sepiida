@@ -29,6 +29,7 @@ const (
 	maxIdentifierBytes       = 255
 	maxPathBytes             = 4096
 	maxEmbeddedTaskLogBytes  = 1 << 20
+	maxWorkflowLogBytes      = 4 << 20
 	maxTasksPerProgress      = 2000
 	maxArchivedCount         = 1000000
 )
@@ -125,6 +126,106 @@ func (h *ProgressHandler) HandleOutput(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "uuid": req.UUID})
+}
+
+// HandleWorkflowLog handles POST /api/v1/workflow/log
+func (h *ProgressHandler) HandleWorkflowLog(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req model.WorkflowLogRequest
+	if !decodeJSONBody(w, r, &req) {
+		return
+	}
+
+	if req.UUID == "" {
+		http.Error(w, "missing uuid", http.StatusBadRequest)
+		return
+	}
+	if !validateUUID(w, "uuid", req.UUID) ||
+		!validateIdentifier(w, "agent_id", req.AgentID) ||
+		(req.WorkflowID != "" && !validateIdentifier(w, "workflow_id", req.WorkflowID)) {
+		return
+	}
+	if !authorizeTaskToken(w, r, req.UUID, &req.AgentID, &req.WorkflowID) {
+		return
+	}
+	if len(req.Content) > maxWorkflowLogBytes {
+		http.Error(w, "workflow log too large", http.StatusBadRequest)
+		return
+	}
+
+	if err := h.service.ProcessWorkflowLog(r.Context(), &req); err != nil {
+		if errors.Is(err, service.ErrWorkflowNotFound) {
+			http.Error(w, "workflow not found", http.StatusNotFound)
+			return
+		}
+		http.Error(w, "failed to store workflow log", http.StatusInternalServerError)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok", "uuid": req.UUID})
+}
+
+// HandleGetWorkflowLog handles GET /api/v1/workflow/log?uuid=...&agent_id=... or ?id=...
+func (h *ProgressHandler) HandleGetWorkflowLog(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	id := r.URL.Query().Get("id")
+	uuid := r.URL.Query().Get("uuid")
+
+	var workflow *model.Workflow
+	var err error
+	if uuid != "" {
+		if !validateUUID(w, "uuid", uuid) {
+			return
+		}
+		if agentID := r.URL.Query().Get("agent_id"); agentID != "" {
+			if !validateIdentifier(w, "agent_id", agentID) {
+				return
+			}
+			workflow, err = h.service.GetWorkflowByAttempt(r.Context(), uuid, agentID)
+		} else {
+			workflow, err = h.service.GetWorkflowByUUID(r.Context(), uuid)
+		}
+	} else if id != "" {
+		if !validateIdentifier(w, "id", id) {
+			return
+		}
+		workflow, err = h.service.GetWorkflow(r.Context(), id)
+	} else {
+		http.Error(w, "missing workflow id or uuid", http.StatusBadRequest)
+		return
+	}
+
+	if err != nil {
+		http.Error(w, "failed to get workflow", http.StatusInternalServerError)
+		return
+	}
+	if !authorizeQueryWorkflowLookup(w, r, workflow, id, uuid) {
+		return
+	}
+	if workflow == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "workflow not found"})
+		return
+	}
+
+	entry, err := h.service.GetWorkflowLog(r.Context(), workflow.ID)
+	if err != nil {
+		http.Error(w, "failed to get workflow log", http.StatusInternalServerError)
+		return
+	}
+	if entry == nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "workflow log not found"})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, entry)
 }
 
 // HandleGetWorkflow handles GET /api/v1/workflow?id=xxx

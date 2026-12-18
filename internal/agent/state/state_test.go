@@ -27,7 +27,7 @@ func TestHasStateChangedComparesLogModificationInstantAfterReload(t *testing.T) 
 			manager := NewStateManager()
 			if err := manager.SaveState(dir, &WorkflowState{
 				UUID: "sample-uuid", WorkflowID: workflow.ID, WorkflowStatus: workflow.Status,
-				ExecutionDir: executionDir, OutputsPushed: true, Archived: true,
+				ExecutionDir: executionDir, OutputsPushed: true, LogPushed: true, Archived: true,
 				LogFileSize: info.Size(), LogFileModTime: mtime,
 			}); err != nil {
 				t.Fatal(err)

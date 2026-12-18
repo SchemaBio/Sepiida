@@ -97,26 +97,9 @@ func (s *HTTPSender) SendProgress(progress *model.WorkflowProgress) error {
 		return err
 	}
 
-	body, err := json.Marshal(progress)
+	body, compressed, err := marshalMaybeGzip(progress)
 	if err != nil {
 		return fmt.Errorf("failed to marshal progress: %w", err)
-	}
-	// Large embedded task logs can stall public callbacks. Compress them
-	// without dropping logs or acknowledging only part of a progress report.
-	compressed := false
-	if len(body) >= 32<<10 {
-		var buf bytes.Buffer
-		writer := gzip.NewWriter(&buf)
-		if _, err := writer.Write(body); err != nil {
-			return fmt.Errorf("failed to compress progress: %w", err)
-		}
-		if err := writer.Close(); err != nil {
-			return fmt.Errorf("failed to compress progress: %w", err)
-		}
-		if buf.Len() < len(body) {
-			body = buf.Bytes()
-			compressed = true
-		}
 	}
 
 	req, err := http.NewRequest("POST", endpoint, bytes.NewReader(body))
@@ -252,6 +235,72 @@ func (s *HTTPSender) SendOutput(uuid string, workflowID string, outputsJSON stri
 	}
 
 	return nil
+}
+
+// SendWorkflowLog uploads a workflow.log snapshot to the server.
+func (s *HTTPSender) SendWorkflowLog(logReq *model.WorkflowLogRequest) error {
+	if logReq == nil {
+		return fmt.Errorf("workflow log request is required")
+	}
+	endpoint, err := s.endpoint("/api/v1/workflow/log")
+	if err != nil {
+		return err
+	}
+	payload := *logReq
+	if payload.AgentID == "" {
+		payload.AgentID = s.agentID
+	}
+
+	body, compressed, err := marshalMaybeGzip(&payload)
+	if err != nil {
+		return fmt.Errorf("failed to marshal workflow log: %w", err)
+	}
+
+	req, err := http.NewRequest("POST", endpoint, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("failed to create workflow log request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if compressed {
+		req.Header.Set("Content-Encoding", "gzip")
+	}
+	if err := s.authorize(req, payload.UUID, payload.WorkflowID); err != nil {
+		return err
+	}
+
+	resp, err := s.client.Do(req)
+	if err != nil {
+		return fmt.Errorf("failed to send workflow log request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return responseError(resp)
+	}
+	return nil
+}
+
+func marshalMaybeGzip(v interface{}) ([]byte, bool, error) {
+	body, err := json.Marshal(v)
+	if err != nil {
+		return nil, false, err
+	}
+	// Large embedded logs can stall public callbacks. Compress them without
+	// dropping content or acknowledging only part of a report.
+	if len(body) >= 32<<10 {
+		var buf bytes.Buffer
+		writer := gzip.NewWriter(&buf)
+		if _, err := writer.Write(body); err != nil {
+			return nil, false, err
+		}
+		if err := writer.Close(); err != nil {
+			return nil, false, err
+		}
+		if buf.Len() < len(body) {
+			return buf.Bytes(), true, nil
+		}
+	}
+	return body, false, nil
 }
 
 func (s *HTTPSender) authorize(req *http.Request, uuid string, workflowID string) error {

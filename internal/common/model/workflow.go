@@ -50,6 +50,26 @@ type WorkflowOutputRequest struct {
 	OutputsJSON string `json:"outputs_json"`
 }
 
+// WorkflowLogRequest represents a workflow.log snapshot uploaded by Agent.
+type WorkflowLogRequest struct {
+	WorkflowID string `json:"workflow_id,omitempty"`
+	UUID       string `json:"uuid"`
+	AgentID    string `json:"agent_id,omitempty"`
+	Content    string `json:"content"`
+	Truncated  bool   `json:"truncated,omitempty"`
+}
+
+// WorkflowLog represents the stored workflow.log snapshot for a workflow execution.
+type WorkflowLog struct {
+	WorkflowID string    `json:"workflow_id"`
+	UUID       string    `json:"uuid"`
+	AgentID    string    `json:"agent_id,omitempty"`
+	Content    string    `json:"content"`
+	ByteSize   int64     `json:"byte_size"`
+	Truncated  bool      `json:"truncated,omitempty"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
 // ArchiveResult is sent by Agent after successfully archiving workflow outputs.
 // The alias fields keep the wire format compatible with adjacent services that
 // use either archive_base/base_path or object_prefix/key_prefix naming.

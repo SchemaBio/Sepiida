@@ -134,6 +134,7 @@ func main() {
 	router.Handle("/api/v1/agent/heartbeat", agentAuth.Middleware(nodeCallbackLimit.Middleware(http.HandlerFunc(agentHandler.HandleHeartbeat))))
 	router.Handle("/api/v1/agent/ready", agentAuth.Middleware(nodeCallbackLimit.Middleware(http.HandlerFunc(agentHandler.HandleReady))))
 	router.Handle("/api/v1/workflow/output", agentAuth.Middleware(nodeCallbackLimit.Middleware(http.HandlerFunc(progressHandler.HandleOutput))))
+	router.Handle("POST /api/v1/workflow/log", agentAuth.Middleware(nodeCallbackLimit.Middleware(http.HandlerFunc(progressHandler.HandleWorkflowLog))))
 	router.Handle("/api/v1/task-tokens/revoke", serviceCallbackLimit.Middleware(revokeHandler))
 
 	// Archive notification - agent auth (agent reports archive completion)
@@ -141,6 +142,7 @@ func main() {
 
 	// Query API routes - use query auth
 	router.Handle("/api/v1/workflow", queryAuth.Middleware(http.HandlerFunc(progressHandler.HandleGetWorkflow)))
+	router.Handle("GET /api/v1/workflow/log", queryAuth.Middleware(http.HandlerFunc(progressHandler.HandleGetWorkflowLog)))
 	router.Handle("/api/v1/workflow/tasks", queryAuth.Middleware(http.HandlerFunc(progressHandler.HandleGetWorkflowTasks)))
 	router.Handle("/api/v1/workflows", queryAuth.Middleware(http.HandlerFunc(progressHandler.HandleListWorkflows)))
 	router.Handle("/api/v1/agent/status", queryAuth.Middleware(http.HandlerFunc(agentHandler.HandleStatus)))

@@ -154,6 +154,18 @@ func (p *PostgreSQL) Initialize(ctx context.Context) error {
 				PRIMARY KEY (uuid, agent_id)
 			)`,
 		`CREATE INDEX IF NOT EXISTS idx_agent_sessions_attempt ON agent_sessions(uuid, agent_id)`,
+		`CREATE TABLE IF NOT EXISTS workflow_logs (
+				workflow_id TEXT PRIMARY KEY REFERENCES workflows(id) ON DELETE CASCADE,
+				uuid TEXT NOT NULL,
+				agent_id TEXT NOT NULL DEFAULT '',
+				content TEXT NOT NULL DEFAULT '',
+				byte_size BIGINT NOT NULL DEFAULT 0,
+				truncated BOOLEAN NOT NULL DEFAULT FALSE,
+				created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+				updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+			)`,
+		`CREATE INDEX IF NOT EXISTS idx_workflow_logs_uuid ON workflow_logs(uuid, updated_at DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_workflow_logs_uuid_agent ON workflow_logs(uuid, agent_id, updated_at DESC)`,
 	}
 
 	for _, query := range queries {
@@ -246,11 +258,15 @@ func (p *PostgreSQL) GetAgentSession(ctx context.Context, uuid, agentID string) 
 		return nil, err
 	}
 	if collectedAt.Valid {
-		session.LastCollectedAt = &collectedAt.Time
+		t := collectedAt.Time.UTC()
+		session.LastCollectedAt = &t
 	}
 	if progressAt.Valid {
-		session.LastProgressPushAt = &progressAt.Time
+		t := progressAt.Time.UTC()
+		session.LastProgressPushAt = &t
 	}
+	session.CreatedAt = session.CreatedAt.UTC()
+	session.UpdatedAt = session.UpdatedAt.UTC()
 	return &session, nil
 }
 
@@ -283,7 +299,7 @@ func (p *PostgreSQL) CreateWorkflow(ctx context.Context, workflow *model.Workflo
 				updated_at=EXCLUDED.updated_at
 				WHERE workflows.uuid = EXCLUDED.uuid
 				  AND (COALESCE(workflows.agent_id, '') = '' OR workflows.agent_id = EXCLUDED.agent_id)`
-	now := time.Now()
+	now := time.Now().UTC()
 	workflow.CreatedAt = now
 	workflow.UpdatedAt = now
 
@@ -306,7 +322,7 @@ func (p *PostgreSQL) CreateWorkflow(ctx context.Context, workflow *model.Workflo
 // UpdateWorkflow updates an existing workflow record
 func (p *PostgreSQL) UpdateWorkflow(ctx context.Context, workflow *model.Workflow) error {
 	query := `UPDATE workflows SET uuid=$1, name=$2, status=$3, start_time=$4, end_time=$5, output_dir=$6, outputs_json=$7, agent_id=$8, archived=$9, archived_at=$10, archive_base=$11, base_path=$12, outputs_resolved_key=$13, object_prefix=$14, key_prefix=$15, archived_count=$16, updated_at=$17 WHERE id=$18 AND uuid=$19 AND ($20 = '' OR COALESCE(agent_id, '') = '' OR agent_id=$20)`
-	workflow.UpdatedAt = time.Now()
+	workflow.UpdatedAt = time.Now().UTC()
 
 	res, err := p.db.ExecContext(ctx, query,
 		workflow.UUID, workflow.Name, workflow.Status, workflow.StartTime, workflow.EndTime,
@@ -327,7 +343,7 @@ func (p *PostgreSQL) UpdateWorkflow(ctx context.Context, workflow *model.Workflo
 // MarkArchived marks a concrete workflow execution as archived. New agents send
 // WorkflowID; UUID fallback is kept for compatibility with older agents.
 func (p *PostgreSQL) MarkArchived(ctx context.Context, result *model.ArchiveResult) error {
-	now := time.Now()
+	now := time.Now().UTC()
 	query := `
 		UPDATE workflows
 		SET archived=$1, archived_at=$2, archive_base=$3, base_path=$4, outputs_resolved_key=$5, object_prefix=$6, key_prefix=$7, archived_count=$8, updated_at=$9,
@@ -381,6 +397,7 @@ func (p *PostgreSQL) GetWorkflow(ctx context.Context, id string) (*model.Workflo
 		}
 		return nil, err
 	}
+	normalizeWorkflowTimesUTC(workflow)
 	return workflow, nil
 }
 
@@ -401,6 +418,7 @@ func (p *PostgreSQL) GetWorkflowByUUID(ctx context.Context, uuid string) (*model
 		}
 		return nil, err
 	}
+	normalizeWorkflowTimesUTC(workflow)
 	return workflow, nil
 }
 
@@ -426,6 +444,7 @@ func (p *PostgreSQL) ListWorkflowsByUUID(ctx context.Context, uuid string) ([]*m
 			&workflow.ArchivedCount, &workflow.CreatedAt, &workflow.UpdatedAt); err != nil {
 			return nil, err
 		}
+		normalizeWorkflowTimesUTC(workflow)
 		workflows = append(workflows, workflow)
 	}
 	if err := rows.Err(); err != nil {
@@ -450,6 +469,7 @@ func (p *PostgreSQL) GetWorkflowByAttempt(ctx context.Context, uuid, agentID str
 		}
 		return nil, err
 	}
+	normalizeWorkflowTimesUTC(workflow)
 	return workflow, nil
 }
 
@@ -473,6 +493,7 @@ func (p *PostgreSQL) GetWorkflowsByAgent(ctx context.Context, agentID string) ([
 		if err != nil {
 			return nil, err
 		}
+		normalizeWorkflowTimesUTC(workflow)
 		workflows = append(workflows, workflow)
 	}
 	if err := rows.Err(); err != nil {
@@ -501,6 +522,7 @@ func (p *PostgreSQL) ListWorkflows(ctx context.Context, limit, offset int) ([]*m
 		if err != nil {
 			return nil, err
 		}
+		normalizeWorkflowTimesUTC(workflow)
 		workflows = append(workflows, workflow)
 	}
 	if err := rows.Err(); err != nil {
@@ -526,7 +548,7 @@ func (p *PostgreSQL) CreateTask(ctx context.Context, task *model.Task) error {
 				stdout=EXCLUDED.stdout,
 				stderr=EXCLUDED.stderr,
 				updated_at=EXCLUDED.updated_at`
-	now := time.Now()
+	now := time.Now().UTC()
 	task.CreatedAt = now
 	task.UpdatedAt = now
 	task.ID = task.GenerateID()
@@ -541,7 +563,7 @@ func (p *PostgreSQL) CreateTask(ctx context.Context, task *model.Task) error {
 // UpdateTask updates an existing task record
 func (p *PostgreSQL) UpdateTask(ctx context.Context, task *model.Task) error {
 	query := `UPDATE tasks SET workflow_id=$1, uuid=$2, name=$3, job_name=$4, status=$5, start_time=$6, end_time=$7, exit_code=$8, output_dir=$9, stdout=$10, stderr=$11, updated_at=$12 WHERE id=$13`
-	task.UpdatedAt = time.Now()
+	task.UpdatedAt = time.Now().UTC()
 	task.ID = task.GenerateID()
 
 	_, err := p.db.ExecContext(ctx, query,
@@ -566,6 +588,7 @@ func (p *PostgreSQL) GetTask(ctx context.Context, id string) (*model.Task, error
 		}
 		return nil, err
 	}
+	normalizeTaskTimesUTC(task)
 	return task, nil
 }
 
@@ -587,12 +610,87 @@ func (p *PostgreSQL) GetTasksByWorkflow(ctx context.Context, workflowID string) 
 		if err != nil {
 			return nil, err
 		}
+		normalizeTaskTimesUTC(task)
 		tasks = append(tasks, task)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	return tasks, nil
+}
+
+// UpsertWorkflowLog stores or replaces the latest workflow.log snapshot for a workflow execution.
+func (p *PostgreSQL) UpsertWorkflowLog(ctx context.Context, entry *model.WorkflowLog) error {
+	if entry == nil || strings.TrimSpace(entry.WorkflowID) == "" || strings.TrimSpace(entry.UUID) == "" {
+		return fmt.Errorf("workflow_id and uuid are required")
+	}
+	now := time.Now().UTC()
+	entry.UpdatedAt = now
+	result, err := p.db.ExecContext(ctx, `
+		INSERT INTO workflow_logs (workflow_id, uuid, agent_id, content, byte_size, truncated, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $7)
+		ON CONFLICT (workflow_id) DO UPDATE SET
+			uuid = EXCLUDED.uuid,
+			agent_id = COALESCE(NULLIF(EXCLUDED.agent_id, ''), workflow_logs.agent_id),
+			content = EXCLUDED.content,
+			byte_size = EXCLUDED.byte_size,
+			truncated = EXCLUDED.truncated,
+			updated_at = EXCLUDED.updated_at
+		WHERE workflow_logs.uuid = EXCLUDED.uuid
+		  AND (COALESCE(workflow_logs.agent_id, '') = '' OR workflow_logs.agent_id = EXCLUDED.agent_id)`,
+		entry.WorkflowID, entry.UUID, entry.AgentID, entry.Content, entry.ByteSize, entry.Truncated, now)
+	if err != nil {
+		return err
+	}
+	if rows, rowsErr := result.RowsAffected(); rowsErr == nil && rows == 0 {
+		return fmt.Errorf("workflow log execution identity conflict for %s", entry.WorkflowID)
+	}
+	return nil
+}
+
+// GetWorkflowLog retrieves the stored workflow.log snapshot by workflow storage ID.
+func (p *PostgreSQL) GetWorkflowLog(ctx context.Context, workflowID string) (*model.WorkflowLog, error) {
+	row := p.db.QueryRowContext(ctx, `
+		SELECT workflow_id, uuid, COALESCE(agent_id, ''), content, byte_size, truncated, updated_at
+		FROM workflow_logs WHERE workflow_id = $1`, workflowID)
+	var entry model.WorkflowLog
+	if err := row.Scan(&entry.WorkflowID, &entry.UUID, &entry.AgentID, &entry.Content, &entry.ByteSize, &entry.Truncated, &entry.UpdatedAt); err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, err
+	}
+	entry.UpdatedAt = entry.UpdatedAt.UTC()
+	return &entry, nil
+}
+
+func normalizeTimePtrUTC(value *time.Time) *time.Time {
+	if value == nil {
+		return nil
+	}
+	utc := value.UTC()
+	return &utc
+}
+
+func normalizeWorkflowTimesUTC(workflow *model.Workflow) {
+	if workflow == nil {
+		return
+	}
+	workflow.StartTime = normalizeTimePtrUTC(workflow.StartTime)
+	workflow.EndTime = normalizeTimePtrUTC(workflow.EndTime)
+	workflow.ArchivedAt = normalizeTimePtrUTC(workflow.ArchivedAt)
+	workflow.CreatedAt = workflow.CreatedAt.UTC()
+	workflow.UpdatedAt = workflow.UpdatedAt.UTC()
+}
+
+func normalizeTaskTimesUTC(task *model.Task) {
+	if task == nil {
+		return
+	}
+	task.StartTime = normalizeTimePtrUTC(task.StartTime)
+	task.EndTime = normalizeTimePtrUTC(task.EndTime)
+	task.CreatedAt = task.CreatedAt.UTC()
+	task.UpdatedAt = task.UpdatedAt.UTC()
 }
 
 func normalizeJSONB(raw string) interface{} {

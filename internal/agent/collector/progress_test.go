@@ -22,6 +22,7 @@ func TestCollectDetectsErrorMarkerWithoutLogChange(t *testing.T) {
 	if err != nil || len(results) != 1 {
 		t.Fatalf("first collect: %v, results=%d", err, len(results))
 	}
+	results[0].State.LogPushed = true
 	if err := c.SaveState(results[0].UUIDDir, results[0].State); err != nil {
 		t.Fatal(err)
 	}
@@ -37,6 +38,7 @@ func TestCollectDetectsErrorMarkerWithoutLogChange(t *testing.T) {
 	if err != nil || len(results) != 1 || results[0].Progress.Workflow.Status != model.WorkflowStatusFailed || results[0].Progress.Workflow.EndTime == nil {
 		t.Fatalf("terminal marker not pushed: results=%+v err=%v", results, err)
 	}
+	results[0].State.LogPushed = true
 	if err := c.SaveState(results[0].UUIDDir, results[0].State); err != nil {
 		t.Fatal(err)
 	}
@@ -145,6 +147,7 @@ func TestCollectRetriesOutputsUntilMarkedPushed(t *testing.T) {
 	if len(results) != 1 {
 		t.Fatalf("expected first collect to push, got %d", len(results))
 	}
+	results[0].State.LogPushed = true
 	if err := collector.SaveState(results[0].UUIDDir, results[0].State); err != nil {
 		t.Fatalf("SaveState returned error: %v", err)
 	}
@@ -187,6 +190,7 @@ func TestCollectRetriesArchiveWhenArchiveEnabled(t *testing.T) {
 	if len(results) != 1 {
 		t.Fatalf("expected first collect to push, got %d", len(results))
 	}
+	results[0].State.LogPushed = true
 	if err := collector.SaveState(results[0].UUIDDir, results[0].State); err != nil {
 		t.Fatalf("SaveState returned error: %v", err)
 	}
@@ -384,5 +388,22 @@ func writeCollectorTestFile(t *testing.T, path string, data string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
 		t.Fatalf("failed to write %s: %v", path, err)
+	}
+}
+
+func TestReadWorkflowLogTailTruncatesToLineBoundary(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "workflow.log")
+	writeCollectorTestFile(t, logPath, "first-line\nsecond-line\nthird-line\n")
+
+	got, truncated, err := readWorkflowLogTail(dir, 20)
+	if err != nil {
+		t.Fatalf("readWorkflowLogTail failed: %v", err)
+	}
+	if !truncated {
+		t.Fatal("expected truncated=true")
+	}
+	if got != "third-line\n" {
+		t.Fatalf("unexpected tail %q", got)
 	}
 }

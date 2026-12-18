@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log"
 	"strings"
+	"time"
 
 	"github.com/SchemaBio/Sepiida/internal/common/db"
 	"github.com/SchemaBio/Sepiida/internal/common/model"
@@ -28,6 +29,11 @@ type agentSessionStore interface {
 	GetAgentSession(context.Context, string, string) (*model.AgentSession, error)
 }
 
+type workflowLogStore interface {
+	UpsertWorkflowLog(context.Context, *model.WorkflowLog) error
+	GetWorkflowLog(context.Context, string) (*model.WorkflowLog, error)
+}
+
 // NewWorkflowService creates a new workflow service
 func NewWorkflowService(db db.Database) *WorkflowService {
 	return &WorkflowService{db: db}
@@ -37,6 +43,8 @@ func NewWorkflowService(db db.Database) *WorkflowService {
 func (s *WorkflowService) ProcessProgress(ctx context.Context, progress *model.WorkflowProgress) error {
 	progress.Workflow.UUID = progress.UUID
 	progress.Workflow.AgentID = progress.AgentID
+	progress.Workflow.StartTime = normalizeTimePtrUTC(progress.Workflow.StartTime)
+	progress.Workflow.EndTime = normalizeTimePtrUTC(progress.Workflow.EndTime)
 	rawWorkflowID := progress.Workflow.ID
 	storageWorkflowID, existing, err := s.resolveWorkflowForWrite(ctx, progress.UUID, rawWorkflowID, progress.AgentID)
 	if err != nil {
@@ -73,6 +81,8 @@ func (s *WorkflowService) ProcessProgress(ctx context.Context, progress *model.W
 	for _, task := range progress.Tasks {
 		task.UUID = progress.UUID
 		task.WorkflowID = storageWorkflowID
+		task.StartTime = normalizeTimePtrUTC(task.StartTime)
+		task.EndTime = normalizeTimePtrUTC(task.EndTime)
 
 		existingTask, err := s.db.GetTask(ctx, task.GenerateID())
 		if err != nil {
@@ -155,6 +165,62 @@ func (s *WorkflowService) ProcessOutput(ctx context.Context, req *model.Workflow
 
 	existing.OutputsJSON = req.OutputsJSON
 	return s.db.UpdateWorkflow(ctx, existing)
+}
+
+// ProcessWorkflowLog stores the latest workflow.log snapshot for a workflow execution.
+func (s *WorkflowService) ProcessWorkflowLog(ctx context.Context, req *model.WorkflowLogRequest) error {
+	store, ok := s.db.(workflowLogStore)
+	if !ok {
+		return errors.New("workflow log storage is unavailable")
+	}
+	var existing *model.Workflow
+	var err error
+	if req.WorkflowID != "" {
+		req.WorkflowID, existing, err = s.resolveWorkflowForWrite(ctx, req.UUID, req.WorkflowID, req.AgentID)
+		if err != nil {
+			return err
+		}
+		if existing != nil && existing.AgentID != "" && strings.TrimSpace(req.AgentID) != "" && existing.AgentID != req.AgentID {
+			return errors.New("workflow belongs to another execution agent")
+		}
+	} else if strings.TrimSpace(req.AgentID) != "" {
+		existing, err = s.GetWorkflowByAttempt(ctx, req.UUID, req.AgentID)
+	} else {
+		existing, err = s.db.GetWorkflowByUUID(ctx, req.UUID)
+	}
+	if err != nil {
+		return err
+	}
+	if existing == nil {
+		return ErrWorkflowNotFound
+	}
+	agentID := existing.AgentID
+	if agentID == "" {
+		agentID = strings.TrimSpace(req.AgentID)
+	}
+	content := strings.ReplaceAll(req.Content, "\x00", "")
+	return store.UpsertWorkflowLog(ctx, &model.WorkflowLog{
+		WorkflowID: existing.ID,
+		UUID:       existing.UUID,
+		AgentID:    agentID,
+		Content:    content,
+		ByteSize:   int64(len(content)),
+		Truncated:  req.Truncated,
+	})
+}
+
+// GetWorkflowLog retrieves the stored workflow.log snapshot for a workflow storage ID.
+func (s *WorkflowService) GetWorkflowLog(ctx context.Context, workflowID string) (*model.WorkflowLog, error) {
+	store, ok := s.db.(workflowLogStore)
+	if !ok {
+		return nil, errors.New("workflow log storage is unavailable")
+	}
+	entry, err := store.GetWorkflowLog(ctx, workflowID)
+	if err != nil || entry == nil {
+		return entry, err
+	}
+	entry.UpdatedAt = entry.UpdatedAt.UTC()
+	return entry, nil
 }
 
 // GetWorkflow retrieves a workflow by ID
@@ -312,6 +378,14 @@ func preserveOutputsJSON(next *model.Workflow, existing *model.Workflow) {
 	if strings.TrimSpace(next.OutputsJSON) == "" {
 		next.OutputsJSON = existing.OutputsJSON
 	}
+}
+
+func normalizeTimePtrUTC(value *time.Time) *time.Time {
+	if value == nil {
+		return nil
+	}
+	utc := value.UTC()
+	return &utc
 }
 
 func normalizeArchiveResult(result *model.ArchiveResult) {

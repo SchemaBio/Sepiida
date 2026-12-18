@@ -1,6 +1,7 @@
 package collector
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/SchemaBio/Sepiida/internal/agent/parser"
 	"github.com/SchemaBio/Sepiida/internal/agent/pathsafe"
@@ -21,6 +23,7 @@ var uuidPattern = regexp.MustCompile(`^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]
 
 const (
 	maxTaskLogBytes          = 1 << 20  // 1 MiB per stdout/stderr file
+	maxWorkflowLogBytes      = 4 << 20  // 4 MiB tail cap for workflow.log
 	maxOutputsJSONBytes      = 10 << 20 // 10 MiB for outputs.json
 	maxErrorJSONBytes        = 1 << 20  // 1 MiB for the root error.json
 	maxResolvedJSONFileBytes = 1 << 20  // 1 MiB per nested JSON manifest
@@ -39,11 +42,14 @@ type ProgressCollector struct {
 
 // CollectResult represents the result of collection
 type CollectResult struct {
-	Progress     model.WorkflowProgress
-	UUIDDir      string // UUID directory path (where state file is stored)
-	ExecutionDir string // Execution directory path (where workflow.log is)
-	NeedPush     bool
-	State        *state.WorkflowState // state snapshot to persist only after a successful push
+	Progress             model.WorkflowProgress
+	UUIDDir              string // UUID directory path (where state file is stored)
+	ExecutionDir         string // Execution directory path (where workflow.log is)
+	NeedPush             bool
+	State                *state.WorkflowState // state snapshot to persist only after a successful push
+	WorkflowLog          string
+	WorkflowLogTruncated bool
+	HasWorkflowLog       bool
 }
 
 // NewProgressCollector creates a new progress collector
@@ -182,6 +188,13 @@ func (c *ProgressCollector) collectFromDir(dir string, results []CollectResult) 
 
 		// Only add to results if needs push
 		if needPush {
+			if newState == nil || !newState.LogPushed {
+				if content, truncated, readErr := readWorkflowLogTail(executionDir, maxWorkflowLogBytes); readErr == nil {
+					result.WorkflowLog = content
+					result.WorkflowLogTruncated = truncated
+					result.HasWorkflowLog = true
+				}
+			}
 			results = append(results, result)
 		}
 	}
@@ -203,7 +216,7 @@ func applyWorkflowError(executionDir string, workflow *model.Workflow) {
 	}
 	workflow.Status = model.WorkflowStatusFailed
 	if info, err := os.Stat(path); err == nil {
-		finished := info.ModTime()
+		finished := info.ModTime().UTC()
 		workflow.EndTime = &finished
 	}
 }
@@ -298,6 +311,59 @@ func readTaskLogs(dir string, executionDir string) (string, string) {
 	}
 
 	return stdout, stderr
+}
+
+// readWorkflowLogTail reads workflow.log inside executionDir, keeping at most
+// the trailing maxBytes (aligned to a line and UTF-8 boundary when truncated).
+func readWorkflowLogTail(executionDir string, maxBytes int64) (string, bool, error) {
+	realPath, err := pathsafe.ResolveExistingWithin(executionDir, "workflow.log")
+	if err != nil {
+		return "", false, err
+	}
+	info, err := os.Lstat(realPath)
+	if err != nil {
+		return "", false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return "", false, fmt.Errorf("refusing to follow symlink: %s", realPath)
+	}
+	if !info.Mode().IsRegular() {
+		return "", false, fmt.Errorf("not a regular file: %s", realPath)
+	}
+
+	f, err := pathsafe.OpenRegular(realPath)
+	if err != nil {
+		return "", false, err
+	}
+	defer f.Close()
+
+	truncated := false
+	size := info.Size()
+	if maxBytes > 0 && size > maxBytes {
+		if _, err := f.Seek(size-maxBytes, io.SeekStart); err != nil {
+			return "", false, err
+		}
+		truncated = true
+	}
+
+	limit := maxBytes
+	if limit <= 0 {
+		limit = size
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit))
+	if err != nil {
+		return "", false, err
+	}
+	if truncated {
+		if nl := bytes.IndexByte(data, '\n'); nl >= 0 && nl+1 < len(data) {
+			data = data[nl+1:]
+		}
+		for len(data) > 0 && !utf8.RuneStart(data[0]) {
+			data = data[1:]
+		}
+	}
+	data = bytes.ReplaceAll(data, []byte{0}, nil)
+	return string(data), truncated, nil
 }
 
 // resolveOutputsJSON reads outputs.json and recursively resolves file path values.

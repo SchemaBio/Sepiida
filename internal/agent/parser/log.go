@@ -17,6 +17,7 @@ import (
 // LogParser parses MiniWDL workflow.log files
 type LogParser struct {
 	workflowID string
+	location   *time.Location
 }
 
 const (
@@ -24,9 +25,16 @@ const (
 	maxLogLineBytes      = 1 << 20
 )
 
-// NewLogParser creates a new log parser
+// NewLogParser creates a new log parser that interprets MiniWDL's timezone-less
+// log timestamps in the host's local timezone and converts them to UTC.
 func NewLogParser() *LogParser {
 	return &LogParser{}
+}
+
+// NewLogParserWithLocation creates a log parser using an explicit location for
+// MiniWDL's timezone-less timestamps (nil falls back to time.Local).
+func NewLogParserWithLocation(loc *time.Location) *LogParser {
+	return &LogParser{location: loc}
 }
 
 // ParseWorkflowStart parses workflow start line
@@ -39,7 +47,7 @@ func (p *LogParser) ParseWorkflowStart(line string) (*model.Workflow, error) {
 		return nil, fmt.Errorf("invalid workflow start format")
 	}
 
-	startTime, err := parseTimestamp(matches[1])
+	startTime, err := p.parseTimestamp(matches[1])
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +99,7 @@ func (p *LogParser) ParseTaskRunning(line string) (*TaskEvent, error) {
 		return nil, fmt.Errorf("invalid task running format")
 	}
 
-	startTime, err := parseTimestamp(matches[1])
+	startTime, err := p.parseTimestamp(matches[1])
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +123,7 @@ func (p *LogParser) ParseTaskExit(line string) (*TaskEvent, error) {
 		return nil, fmt.Errorf("invalid task exit format")
 	}
 
-	endTime, err := parseTimestamp(matches[1])
+	endTime, err := p.parseTimestamp(matches[1])
 	if err != nil {
 		return nil, err
 	}
@@ -153,7 +161,7 @@ func (p *LogParser) ParseWorkflowDone(line string) (*WorkflowEvent, error) {
 		return nil, fmt.Errorf("invalid workflow done format")
 	}
 
-	endTime, err := parseTimestamp(matches[1])
+	endTime, err := p.parseTimestamp(matches[1])
 	if err != nil {
 		return nil, err
 	}
@@ -216,7 +224,7 @@ func (p *LogParser) ParseLogFile(filePath string) (*model.Workflow, []model.Task
 			pattern := regexp.MustCompile(`^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+) wdl\.w:` + regexp.QuoteMeta(workflow.Name) + ` NOTICE aborting workflow$`)
 			if match := pattern.FindStringSubmatch(line); len(match) == 2 {
 				workflow.Status = model.WorkflowStatusFailed
-				workflow.EndTime, _ = parseTimestamp(match[1])
+				workflow.EndTime, _ = p.parseTimestamp(match[1])
 			}
 		} else if strings.Contains(line, "NOTICE done") && !strings.Contains(line, ".t:") {
 			event, err := p.ParseWorkflowDone(line)
@@ -299,11 +307,17 @@ type WorkflowEvent struct {
 	Time       *time.Time
 }
 
-// parseTimestamp parses MiniWDL timestamp format
-func parseTimestamp(s string) (*time.Time, error) {
-	t, err := time.Parse("2006-01-02 15:04:05.000", s)
+// parseTimestamp parses MiniWDL's timezone-less timestamp format in the
+// compute node's local timezone and converts it to UTC.
+func (p *LogParser) parseTimestamp(s string) (*time.Time, error) {
+	loc := p.location
+	if loc == nil {
+		loc = time.Local
+	}
+	t, err := time.ParseInLocation("2006-01-02 15:04:05.000", s, loc)
 	if err != nil {
 		return nil, err
 	}
-	return &t, nil
+	utc := t.UTC()
+	return &utc, nil
 }

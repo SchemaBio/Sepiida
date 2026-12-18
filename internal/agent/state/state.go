@@ -22,6 +22,7 @@ type WorkflowState struct {
 	WorkflowStatus model.WorkflowStatus `json:"workflow_status"`
 	LastPushedAt   time.Time            `json:"last_pushed_at"`
 	OutputsPushed  bool                 `json:"outputs_pushed"`
+	LogPushed      bool                 `json:"log_pushed"`
 	// ArchiveResult is persisted after the object upload succeeds and before the
 	// server callback is attempted.  This lets a restarted agent resend the
 	// callback without uploading the same execution again.
@@ -201,9 +202,10 @@ func (s *StateManager) HasStateChanged(uuidDir string, uuid string, executionDir
 	if logFileInfo != nil {
 		// JSON state reloads can change a time's Location representation.
 		// Compare instants so unchanged logs do not trigger another push.
-		if logFileInfo.Size() != prevState.LogFileSize ||
+		if !prevState.LogPushed ||
+			logFileInfo.Size() != prevState.LogFileSize ||
 			!logFileInfo.ModTime().Equal(prevState.LogFileModTime) {
-			// Log file changed, need to push
+			// Log file changed or has not been uploaded yet, need to push
 			return true, s.newState(prevState, uuid, executionDir, workflow, tasks, logFileInfo)
 		}
 	}
@@ -266,7 +268,7 @@ func (s *StateManager) MarkOutputsPushed(uuidDir string) error {
 	}
 
 	state.OutputsPushed = true
-	state.LastPushedAt = time.Now()
+	state.LastPushedAt = time.Now().UTC()
 	return s.SaveState(uuidDir, state)
 }
 
@@ -289,6 +291,11 @@ func (s *StateManager) newState(prevState *WorkflowState, uuid string, execution
 	if prevState != nil && prevState.ExecutionDir == executionDir && prevState.WorkflowID == workflow.ID {
 		if prevState.OutputsPushed && !newState.OutputsPushed {
 			newState.OutputsPushed = true
+		}
+		if prevState.LogPushed && logFileInfo != nil &&
+			logFileInfo.Size() == prevState.LogFileSize &&
+			logFileInfo.ModTime().Equal(prevState.LogFileModTime) {
+			newState.LogPushed = true
 		}
 		newState.ArchiveResult = cloneArchiveResult(prevState.ArchiveResult)
 		newState.Archived = prevState.Archived
@@ -323,14 +330,14 @@ func (s *StateManager) createNewState(uuid string, executionDir string, workflow
 		UUID:           uuid,
 		WorkflowID:     workflow.ID,
 		WorkflowStatus: workflow.Status,
-		LastPushedAt:   time.Now(),
+		LastPushedAt:   time.Now().UTC(),
 		TaskStates:     taskStates,
 		ExecutionDir:   executionDir,
 	}
 
 	if logFileInfo != nil {
 		state.LogFileSize = logFileInfo.Size()
-		state.LogFileModTime = logFileInfo.ModTime()
+		state.LogFileModTime = logFileInfo.ModTime().UTC()
 	}
 
 	return state

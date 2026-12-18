@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/SchemaBio/Sepiida/internal/common/model"
 )
@@ -174,5 +175,31 @@ func TestParseRealMiniWDLFailureEvents(t *testing.T) {
 				t.Fatalf("failed task exit was not retained: %+v", tasks)
 			}
 		})
+	}
+}
+
+func TestParseLogFileConvertsLocalTimestampToUTC(t *testing.T) {
+	dir := t.TempDir()
+	execDir := filepath.Join(dir, "20261213_195249_SingleWES")
+	logPath := filepath.Join(execDir, "workflow.log")
+	if err := os.MkdirAll(execDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeParserTestFile(t, logPath,
+		`2026-12-13 19:52:49.123 wdl.w:SingleWES NOTICE workflow start :: name: "SingleWES", source: "workflow.wdl", dir: "`+execDir+`"`+"\n"+
+			`2026-12-13 20:00:00.500 wdl.w:SingleWES NOTICE done`+"\n")
+
+	cst := time.FixedZone("CST", 8*3600)
+	workflow, _, err := NewLogParserWithLocation(cst).ParseLogFile(logPath)
+	if err != nil || workflow == nil {
+		t.Fatalf("ParseLogFile failed: workflow=%+v err=%v", workflow, err)
+	}
+	wantStart := time.Date(2026, 12, 13, 11, 52, 49, 123_000_000, time.UTC)
+	wantEnd := time.Date(2026, 12, 13, 12, 0, 0, 500_000_000, time.UTC)
+	if !workflow.StartTime.Equal(wantStart) || workflow.StartTime.Location() != time.UTC {
+		t.Fatalf("StartTime=%v, want %v (UTC)", workflow.StartTime, wantStart)
+	}
+	if !workflow.EndTime.Equal(wantEnd) || workflow.EndTime.Location() != time.UTC {
+		t.Fatalf("EndTime=%v, want %v (UTC)", workflow.EndTime, wantEnd)
 	}
 }

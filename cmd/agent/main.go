@@ -360,6 +360,28 @@ func runCollection(collector progressCollector, sender progressSender, arch work
 				log.Printf("Failed to save push state for UUID %s: %v", uuid, err)
 			}
 
+			if result.HasWorkflowLog && (result.State == nil || !result.State.LogPushed) {
+				if logSender, ok := sender.(interface {
+					SendWorkflowLog(*model.WorkflowLogRequest) error
+				}); ok {
+					logReq := &model.WorkflowLogRequest{
+						UUID:       uuid,
+						WorkflowID: workflowID,
+						AgentID:    result.Progress.AgentID,
+						Content:    result.WorkflowLog,
+						Truncated:  result.WorkflowLogTruncated,
+					}
+					if err := logSender.SendWorkflowLog(logReq); err != nil {
+						log.Printf("Failed to send workflow log for UUID %s: %v", uuid, err)
+					} else if result.State != nil {
+						result.State.LogPushed = true
+						if err := collector.SaveState(result.UUIDDir, result.State); err != nil {
+							log.Printf("Failed to save workflow log state for UUID %s: %v", uuid, err)
+						}
+					}
+				}
+			}
+
 			// Mark outputs as pushed if workflow is done and outputs were sent.
 			if result.Progress.Workflow.Status == "success" && result.Progress.Workflow.OutputsJSON != "" {
 				if err := sender.SendOutput(uuid, workflowID, result.Progress.Workflow.OutputsJSON); err != nil {
